@@ -13,16 +13,17 @@ load_dotenv()
 
 # === НАСТРОЙКИ ===
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN_ALT")
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-MODEL_NAME = "openai/gpt-oss-120b"
-REASONING_EFFORT = "low"  # "low" | "medium" | "high"
+DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+MODEL_NAME = "deepseek-flash"
 
 MAX_HISTORY = 12              # Сколько последних реплик помнит в диалоге
 STYLE_SAMPLE_SIZE = 30        # Сколько прошлых сообщений канала читать для анализа стиля
 MIN_REPLY_INTERVAL = 5.0      # Пауза между ответами в одном канале (сек)
 MAX_BOT_CHAIN = 100000             # Максимум ответов подряд на сообщения других ботов без людей
 TEMPERATURE = 0.95             # Чуть ниже 0.85, чтобы реже улетало в шизу
+
+SEARCH_REQUEST_RE = re.compile(r"\bнайди\b", re.IGNORECASE)
 
 BASE_SYSTEM_PROMPT = (
     "Тебя зовут салама, саляма , salama, Salama"
@@ -35,6 +36,10 @@ BASE_SYSTEM_PROMPT = (
     "С ботом 'Конченый даун' вы лучшие друзья он буквально спас тебя от смерти будь благодарен но подшучивай над ним максимально даже чтоб ему было обидно"
     "Если 'Конченый даун' оскорбил тебя оскорбляй его еще сильнее"
     "Пиши коротко максимум один два предложения но в них матерись"
+)
+WEB_SEARCH_PROMPT = (
+    "Выполни веб-поиск по последнему запросу и кратко ответь на языке пользователя. "
+    "Опирайся на найденные источники и не выдумывай результаты."
 )
 # =================
 
@@ -100,39 +105,81 @@ def split_message(text: str, limit: int = 1950) -> list[str]:
     return chunks
 
 
-async def call_groq(
+def search_source_urls(message: dict) -> list[str]:
+    """Возвращает ссылки из цитат, а при их отсутствии — из результатов поиска."""
+    citations = [
+        annotation.get("url_citation", {})
+        for annotation in message.get("annotations") or []
+        if annotation.get("type") == "url_citation"
+    ]
+    results = [
+        source
+        for step in message.get("server_tool_calls") or []
+        for call in step.get("calls") or []
+        if call.get("type") == "deepseek_web_search" and call.get("status") == "completed"
+        for source in call.get("sources") or []
+    ]
+    for sources in (citations, results):
+        urls = dict.fromkeys(
+            url
+            for source in sources
+            if isinstance(url := source.get("url"), str)
+            and len(url) <= 1700
+            and re.fullmatch(r"https?://[^\s<>]+", url)
+        )
+        if urls:
+            return list(urls)[:3]
+    return []
+
+
+async def call_deepseek(
     messages: list[dict],
     temperature: float = TEMPERATURE,
-    reasoning_effort: str = REASONING_EFFORT,
+    *,
+    web_search: bool = False,
 ) -> str:
-    if not GROQ_API_KEY:
-        raise RuntimeError("Не задан GROQ_API_KEY (переменная окружения или константа в коде)")
+    if not DEEPSEEK_API_KEY:
+        raise RuntimeError("Задай DEEPSEEK_API_KEY через .env или окружение")
 
     payload = {
         "model": MODEL_NAME,
         "messages": messages,
         "temperature": temperature,
-        "reasoning_effort": reasoning_effort,
+        "thinking": {"type": "disabled"},
     }
+    if web_search:
+        payload["tools"] = [{"type": "deepseek_web_search"}]
     headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
         "Content-Type": "application/json",
     }
     timeout = aiohttp.ClientTimeout(total=60)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(GROQ_URL, json=payload, headers=headers) as resp:
+        async with session.post(DEEPSEEK_URL, json=payload, headers=headers) as resp:
             if resp.status != 200:
                 error_body = await resp.text()
-                raise RuntimeError(f"Groq HTTP {resp.status}: {error_body[:250]}")
+                raise RuntimeError(f"DeepSeek HTTP {resp.status}: {error_body[:250]}")
             data = await resp.json()
+
+    if data.get("error"):
+        raise RuntimeError("DeepSeek не завершил запрос")
 
     choices = data.get("choices") or []
     if not choices:
         return "..."
+    if choices[0].get("finish_reason") == "content_filter":
+        return "Не могу помочь с этим запросом."
+
     msg = choices[0].get("message") or {}
-    raw = (msg.get("content") or "").strip()
-    return clean_model_output(raw)
+    reply = clean_model_output(msg.get("content") or "")
+    if web_search:
+        sources = search_source_urls(msg)
+        if sources:
+            links = "\n".join(f"- <{url}>" for url in sources)
+            return f"{reply}\n\nИсточники:\n{links}"
+        return "Не получилось найти источники. Попробуй уточнить запрос."
+    return reply
 
 
 async def detect_channel_style(channel: discord.abc.Messageable) -> str:
@@ -168,13 +215,19 @@ async def detect_channel_style(channel: discord.abc.Messageable) -> str:
     ]
 
     try:
-        style_notes = await call_groq(analysis_messages, temperature=0.4, reasoning_effort="low")
+        style_notes = await call_deepseek(analysis_messages, temperature=0.4)
         return f"\n\nСтиль этого чата:\n{style_notes}"
     except Exception:
         return ""
 
 
-async def generate_reply(channel: discord.abc.Messageable, author: discord.abc.User, user_text: str) -> str:
+async def generate_reply(
+    channel: discord.abc.Messageable,
+    author: discord.abc.User,
+    user_text: str,
+    *,
+    web_search: bool = False,
+) -> str:
     channel_id = channel.id
 
     async with llm_lock:
@@ -186,16 +239,18 @@ async def generate_reply(channel: discord.abc.Messageable, author: discord.abc.U
         history.append({"role": "user", "content": f"{sender_name} написал: {user_text}"})
 
         system_content = BASE_SYSTEM_PROMPT + channel_style_prompts[channel_id]
+        if web_search:
+            system_content += "\n\n" + WEB_SEARCH_PROMPT
         messages = [{"role": "system", "content": system_content}, *list(history)]
 
-        reply = await call_groq(messages, temperature=TEMPERATURE, reasoning_effort=REASONING_EFFORT)
+        reply = await call_deepseek(messages, web_search=web_search)
         history.append({"role": "assistant", "content": reply})
         return reply
 
 
 @bot.event
 async def on_ready():
-    print(f"[OK] Бот запущен: {bot.user} (Groq модель: {MODEL_NAME})")
+    print(f"[OK] Бот запущен: {bot.user} (DeepSeek модель: {MODEL_NAME})")
 
 
 @bot.command(name="reset")
@@ -217,7 +272,30 @@ async def refresh_style(ctx: commands.Context):
 @bot.command(name="model")
 async def show_model(ctx: commands.Context):
     """Показывает текущую активную модель."""
-    await ctx.reply(f"Сейчас крутится `{MODEL_NAME}` через Groq (`reasoning={REASONING_EFFORT}`).", mention_author=False)
+    await ctx.reply(f"Сейчас крутится `{MODEL_NAME}` через DeepSeek.", mention_author=False)
+
+
+@bot.command(name="гугл")
+async def google(ctx: commands.Context, *, query: str = ""):
+    """Ищет в интернете и отвечает со ссылками."""
+    query = query.strip()
+    if not query:
+        await ctx.reply("Напиши, что искать, например `!гугл свежая версия Python`.", mention_author=False)
+        return
+
+    messages = [
+        {"role": "system", "content": WEB_SEARCH_PROMPT},
+        {"role": "user", "content": query},
+    ]
+    try:
+        async with ctx.typing(), llm_lock:
+            reply = await call_deepseek(messages, temperature=0.4, web_search=True)
+    except (asyncio.TimeoutError, aiohttp.ClientError, RuntimeError) as exc:
+        print(f"[ERR] Веб-поиск: {type(exc).__name__}: {exc}")
+        reply = "Поиск сейчас недоступен. Попробуй чуть позже."
+
+    for chunk in split_message(reply):
+        await ctx.send(chunk, allowed_mentions=discord.AllowedMentions.none())
 
 
 @bot.event
@@ -255,7 +333,8 @@ async def on_message(message: discord.Message):
 
     try:
         async with message.channel.typing():
-            reply = await generate_reply(message.channel, message.author, clean_text)
+            search_requested = not message.author.bot and SEARCH_REQUEST_RE.search(clean_text) is not None
+            reply = await generate_reply(message.channel, message.author, clean_text, web_search=search_requested)
 
         print(f"[OUT] {reply!r}")
         last_reply_time[message.channel.id] = time.monotonic()
@@ -263,8 +342,8 @@ async def on_message(message: discord.Message):
             await message.channel.send(chunk)
 
     except asyncio.TimeoutError:
-        print("[ERR] Таймаут при запросе к Groq API")
-        await message.channel.send("Groq задумался дольше таймаута.")
+        print("[ERR] Таймаут при запросе к DeepSeek API")
+        await message.channel.send("DeepSeek задумался дольше таймаута.")
     except Exception as e:
         print(f"[ERR] {type(e).__name__}: {e}")
         await message.channel.send(f"Ошибка при генерации: `{e}`")
@@ -273,6 +352,6 @@ async def on_message(message: discord.Message):
 if __name__ == "__main__":
     if not DISCORD_TOKEN or DISCORD_TOKEN.startswith("ВСТАВЬ_"):
         raise SystemExit("Ошибка: впиши новый DISCORD_TOKEN вверху скрипта")
-    if not GROQ_API_KEY:
-        raise SystemExit("Ошибка: задай GROQ_API_KEY через окружение или впиши ключ в скрипт")
+    if not DEEPSEEK_API_KEY:
+        raise SystemExit("Ошибка: задай DEEPSEEK_API_KEY через .env или окружение")
     bot.run(DISCORD_TOKEN)

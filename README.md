@@ -115,7 +115,7 @@ python clean_chain.py bot/chain_clean.json filtered_chain.json 6
 | [`markov2.py`](markov2.py) | Версия на `chain_clean.json` с подбором опорных слов и короткими ответами. |
 | [`bot/markov3.py`](bot/markov3.py) | Основной вариант для запуска. Генерирует несколько предложений, импортирует историю блоками и поддерживает диалог с ботом-партнёром. |
 | [`markov4_notstable.py`](markov4_notstable.py) | Экспериментальная версия для коротких фраз. Использует локальный `best_chain.json`, который заполняется при обучении. |
-| [`bot/groq_bot.py`](bot/groq_bot.py) | Отдельный Discord-бот на Groq. Пытается подстроиться под стиль канала и помнит последние 12 реплик по каждому каналу. |
+| [`bot/deepseek_bot.py`](bot/deepseek_bot.py) | Отдельный Discord-бот на DeepSeek. Пытается подстроиться под стиль канала и помнит последние 12 реплик по каждому каналу. |
 | [`bot/supervisor.py`](bot/supervisor.py) | Бот-оценщик. Проверяет часть ответов Markov через Groq и отправляет команды обратной связи. |
 | [`files_for_education/`](files_for_education) | Скрипты импорта и текстовые корпуса `dialogues_300.txt`, `koch.txt` и `code_artifact.txt`. |
 | [`wiki_parsing_for_bot_feeding_and_cleaning/`](wiki_parsing_for_bot_feeding_and_cleaning) | Загрузчик `gold.py`, очистка `clean_wiki_text-v2.py`, исходные статьи в `wiki_articles/` и обработанные в `wiki_cleaned/`. |
@@ -127,7 +127,9 @@ python clean_chain.py bot/chain_clean.json filtered_chain.json 6
 
 | Бот | Запуск и настройки |
 | --- | --- |
-| `bot/groq_bot.py` | `python bot/groq_bot.py`. Укажи `DISCORD_TOKEN_ALT` и `GROQ_API_KEY` в `.env`. В версии на GitHub настроена модель `openai/gpt-oss-120b`. Команды `!reset`, `!style` и `!model` сбрасывают память и стиль, обновляют описание стиля канала и показывают модель соответственно. |
+| `bot/deepseek_bot.py` | `python bot/deepseek_bot.py`. Укажи `DISCORD_TOKEN_ALT` и `DEEPSEEK_API_KEY` в `.env`. Используется модель `deepseek-flash`. Команды `!reset`, `!style` и `!model` сбрасывают память и стиль, обновляют описание стиля канала и показывают модель соответственно. |
 | `bot/supervisor.py` | `python bot/supervisor.py`. Укажи `SUPERVISOR_TOKEN` и `GROQ_API_KEY`. В исходниках задай `TARGET_BOT_ID` для Markov и `SUPERVISOR_ID` для оценщика, чтобы основной бот принимал его команды. |
 
-Альтернативный бот отправляет Groq контекст диалога и выборку сообщений для анализа стиля. Оценщик отправляет исходное сообщение и ответ Markov для проверки.
+Альтернативный бот отправляет DeepSeek контекст диалога и выборку сообщений для анализа стиля. Оценщик отправляет Groq исходное сообщение и ответ Markov для проверки.
+
+Веб-поиск включается только по команде `!гугл <запрос>` или если в сообщении человека есть отдельное слово «найди». Например, напиши «найди свежую версию Python». Если поиск вернул источники, бот прикладывает ссылки.
