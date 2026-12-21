@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+parts/
+var/
+sdist/
+develop-eggs/
+.installed_cache
+*.egg-info/
+*.egg
+
+# Virtual environments
+venv/
+env/
+.venv/
+ENV/
+
+# IDE / editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Environment files (секреты не коммитим!)
+.env
+.env.local
+.env.*.local
+
+# Данные марковской цепи (регенерируются/меняются при работе бота)
+chain.json
+chain_clean.json
+best_chain.json
+gifs.json
+
+# Логи
+*.log
